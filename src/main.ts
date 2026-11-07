@@ -1,18 +1,55 @@
 // UI wiring: reads the form fields, shows the converted time, and manages saved packages.
+//
+// The page has two modes, picked from the menu in the title. Microwave mode converts by
+// wattage. Air fryer mode converts a package's oven instructions (see calc.ts for why).
+// Parts of the page that belong to one mode are marked data-only="microwave|airfryer"
+// in index.html and shown or hidden by CSS, based on <html data-appliance>.
 
 import {
   MAX_WATTS,
   MIN_WATTS,
+  OVEN_RANGE,
   adjustSeconds,
+  airFryerCelsius,
+  airFryerSeconds,
   formatDuration,
+  formatTemperature,
+  fromCelsius,
+  isTemperatureUnit,
+  isValidOvenTemp,
   isValidSeconds,
   isValidWatts,
   powerRatio,
+  toCelsius,
   toSeconds,
+  type TemperatureUnit,
 } from "./calc.ts";
-import { createStore, type KeyValueStorage, type SavedPackage, type ThemePreference } from "./storage.ts";
+import { defaultTemperatureUnit } from "./locale.ts";
+import {
+  createStore,
+  isAppliance,
+  type AirFryerPackage,
+  type Appliance,
+  type KeyValueStorage,
+  type SavedPackage,
+  type ThemePreference,
+} from "./storage.ts";
+
+/** Per-appliance text that index.html can't hold statically. */
+const APPLIANCES: Record<Appliance, { title: string; namePlaceholder: string }> = {
+  microwave: { title: "lazymicrowave", namePlaceholder: "e.g. Mac & cheese cup" },
+  airfryer: { title: "lazyairfryer", namePlaceholder: "e.g. Frozen fries" },
+};
 
 const PRESET_WATTS = [600, 700, 800, 900, 1000, 1100, 1200];
+
+/** Common oven temperatures on packages, per unit. */
+const PRESET_OVEN_TEMPS: Record<TemperatureUnit, readonly number[]> = {
+  C: [160, 180, 190, 200, 220],
+  F: [325, 350, 375, 400, 425],
+};
+
+const UNIT_NAMES: Record<TemperatureUnit, string> = { C: "degrees Celsius", F: "degrees Fahrenheit" };
 
 // ---------- Elements ----------
 
@@ -23,16 +60,22 @@ function byId<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
+const applianceTitle = byId<HTMLElement>("appliance-title");
+const applianceSelect = byId<HTMLSelectElement>("appliance");
 const form = byId<HTMLFormElement>("pkg-form");
 const myWattsInput = byId<HTMLInputElement>("my-watts");
 const nameInput = byId<HTMLInputElement>("pkg-name");
 const pkgWattsInput = byId<HTMLInputElement>("pkg-watts");
+const pkgTempInput = byId<HTMLInputElement>("pkg-temp");
+const pkgTempUnit = byId<HTMLElement>("pkg-temp-unit");
 const minInput = byId<HTMLInputElement>("pkg-min");
 const secInput = byId<HTMLInputElement>("pkg-sec");
 const myChips = byId<HTMLElement>("my-chips");
 const pkgChips = byId<HTMLElement>("pkg-chips");
+const tempChips = byId<HTMLElement>("temp-chips");
 const resultEl = byId<HTMLElement>("result");
 const resultTime = byId<HTMLElement>("result-time");
+const resultTemp = byId<HTMLElement>("result-temp");
 const resultDetail = byId<HTMLElement>("result-detail");
 const saveButton = byId<HTMLButtonElement>("save");
 const cancelButton = byId<HTMLButtonElement>("cancel-edit");
@@ -41,6 +84,7 @@ const storageWarning = byId<HTMLElement>("storage-warning");
 const savedList = byId<HTMLUListElement>("saved-list");
 const emptyHint = byId<HTMLElement>("empty");
 const themeButtons = document.querySelectorAll<HTMLButtonElement>("#theme-toggle button");
+const unitButtons = document.querySelectorAll<HTMLButtonElement>("#unit-toggle button");
 
 // ---------- State ----------
 
@@ -57,6 +101,19 @@ function openStorage(): KeyValueStorage | null {
 }
 
 const store = createStore(openStorage());
+
+/** The unit used until the user picks one, based on the device's time zone (or language). */
+const DEFAULT_UNIT = defaultTemperatureUnit(Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language);
+
+/** °C or °F: the user's choice, or the default for where they are. */
+function unit(): TemperatureUnit {
+  return store.getTemperatureUnit() ?? DEFAULT_UNIT;
+}
+
+/** True when the page is in air fryer mode. */
+function isAirFryer(): boolean {
+  return store.getAppliance() === "airfryer";
+}
 
 /** Id of the package being edited, or null when the form is creating a new one. */
 let editingId: string | null = null;
@@ -78,6 +135,13 @@ function readWatts(input: HTMLInputElement): FieldRead {
   return isValidWatts(n) ? { ok: true, value: n } : { ok: false, reason: "invalid" };
 }
 
+/** Reads the oven temperature field, in the current unit. */
+function readOvenTemp(): FieldRead {
+  if (isBlank(pkgTempInput)) return { ok: false, reason: "empty" };
+  const n = pkgTempInput.valueAsNumber;
+  return isValidOvenTemp(n, unit()) ? { ok: true, value: n } : { ok: false, reason: "invalid" };
+}
+
 /** Minutes and seconds combined. Leaving one of the two blank counts as zero. */
 function readDuration(): FieldRead {
   const minBlank = isBlank(minInput);
@@ -93,8 +157,15 @@ function readDuration(): FieldRead {
   return isValidSeconds(total) ? { ok: true, value: total } : { ok: false, reason: "invalid" };
 }
 
-/** The message to show for the first field that is not ready, or "" if all are. */
-function firstProblem(mw: FieldRead, pw: FieldRead, duration: FieldRead): string {
+/** The message for an unusable time field. */
+function durationProblem(duration: FieldRead & { ok: false }): string {
+  return duration.reason === "empty"
+    ? "Enter the cook time from the package."
+    : "Time should be between 0:01 and 99:59, with seconds under 60.";
+}
+
+/** Microwave mode: the message for the first field that is not ready, or "" if all are. */
+function microwaveProblem(mw: FieldRead, pw: FieldRead, duration: FieldRead): string {
   if (!mw.ok) {
     return mw.reason === "empty"
       ? "Enter your microwave's wattage to get started."
@@ -105,18 +176,30 @@ function firstProblem(mw: FieldRead, pw: FieldRead, duration: FieldRead): string
       ? "Enter the wattage the package assumes."
       : `The package's wattage should be between ${MIN_WATTS} and ${MAX_WATTS} W.`;
   }
-  if (!duration.ok) {
-    return duration.reason === "empty"
-      ? "Enter the cook time from the package."
-      : "Time should be between 0:01 and 99:59, with seconds under 60.";
+  return duration.ok ? "" : durationProblem(duration);
+}
+
+/** Air fryer mode: the message for the first field that is not ready, or "" if all are. */
+function airFryerProblem(temp: FieldRead, duration: FieldRead): string {
+  if (!temp.ok) {
+    const u = unit();
+    return temp.reason === "empty"
+      ? "Enter the oven temperature from the package."
+      : `Oven temperature should be between ${OVEN_RANGE[u].min} and ${OVEN_RANGE[u].max}°${u}.`;
   }
-  return "";
+  return duration.ok ? "" : durationProblem(duration);
 }
 
 // ---------- Rendering ----------
 
 /** Recomputes the converted time from the form fields and updates the result panel and Save button. */
 function renderResult(): void {
+  if (isAirFryer()) renderAirFryerResult();
+  else renderMicrowaveResult();
+}
+
+/** Microwave mode: package time scaled by the ratio of the wattages. */
+function renderMicrowaveResult(): void {
   const mw = readWatts(myWattsInput);
   const pw = readWatts(pkgWattsInput);
   const duration = readDuration();
@@ -124,15 +207,13 @@ function renderResult(): void {
   if (mw.ok && pw.ok && duration.ok) {
     const adjusted = adjustSeconds(duration.value, pw.value, mw.value);
     const ratio = powerRatio(pw.value, mw.value);
-    resultEl.dataset["state"] = "ready";
-    resultTime.textContent = formatDuration(adjusted);
-    resultDetail.textContent =
+    showResult(
+      formatDuration(adjusted),
       `${formatDuration(duration.value)} at ${pw.value} W → ` +
-      `${formatDuration(adjusted)} at ${mw.value} W (×${ratio.toFixed(2)})`;
+        `${formatDuration(adjusted)} at ${mw.value} W (×${ratio.toFixed(2)})`,
+    );
   } else {
-    resultEl.dataset["state"] = "idle";
-    resultTime.textContent = "--:--";
-    resultDetail.textContent = firstProblem(mw, pw, duration);
+    showIdle(microwaveProblem(mw, pw, duration));
   }
 
   // A package can be saved without knowing your own wattage.
@@ -141,74 +222,149 @@ function renderResult(): void {
   syncChips(pkgChips, pw.ok ? pw.value : null);
 }
 
-/** Adds the preset wattage buttons to `container`. Clicking one fills `input`. */
-function renderChips(container: HTMLElement, input: HTMLInputElement): void {
-  for (const watts of PRESET_WATTS) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "chip";
-    chip.textContent = String(watts);
-    chip.dataset["watts"] = String(watts);
-    chip.setAttribute("aria-label", `${watts} watts`);
-    chip.setAttribute("aria-pressed", "false");
-    chip.addEventListener("click", () => {
-      input.value = String(watts);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    container.append(chip);
+/** Air fryer mode: the oven instructions, cooler and shorter. */
+function renderAirFryerResult(): void {
+  const u = unit();
+  const temp = readOvenTemp();
+  const duration = readDuration();
+
+  if (temp.ok && duration.ok) {
+    resultTemp.textContent = `at ${formatTemperature(airFryerCelsius(toCelsius(temp.value, u)), u, 5)}`;
+    showResult(
+      formatDuration(airFryerSeconds(duration.value)),
+      `Oven: ${temp.value}°${u} for ${formatDuration(duration.value)}. Start checking a few minutes early.`,
+    );
+  } else {
+    resultTemp.textContent = `at --°${u}`;
+    showIdle(airFryerProblem(temp, duration));
   }
+
+  saveButton.disabled = nameInput.value.trim() === "" || !temp.ok || !duration.ok;
+  syncChips(tempChips, temp.ok ? temp.value : null);
+}
+
+/** Lights up the result panel with a time and a line of detail. */
+function showResult(time: string, detail: string): void {
+  resultEl.dataset["state"] = "ready";
+  resultTime.textContent = time;
+  resultDetail.textContent = detail;
+}
+
+/** Dims the result panel and shows what is still needed. */
+function showIdle(problem: string): void {
+  resultEl.dataset["state"] = "idle";
+  resultTime.textContent = "--:--";
+  resultDetail.textContent = problem;
+}
+
+/**
+ * Fills `container` with preset buttons for `values`. Clicking one fills `input`.
+ * `unitName` is spoken after the number, e.g. "watts".
+ */
+function renderChips(container: HTMLElement, input: HTMLInputElement, values: readonly number[], unitName: string): void {
+  container.replaceChildren(
+    ...values.map((value) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = String(value);
+      chip.dataset["value"] = String(value);
+      chip.setAttribute("aria-label", `${value} ${unitName}`);
+      chip.setAttribute("aria-pressed", "false");
+      chip.addEventListener("click", () => {
+        input.value = String(value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return chip;
+    }),
+  );
 }
 
 /** Marks the chip matching `selected` as pressed and the others as not pressed. */
 function syncChips(container: HTMLElement, selected: number | null): void {
   for (const chip of container.querySelectorAll<HTMLButtonElement>(".chip")) {
-    chip.setAttribute("aria-pressed", String(chip.dataset["watts"] === String(selected)));
+    chip.setAttribute("aria-pressed", String(chip.dataset["value"] === String(selected)));
   }
 }
 
-/** Redraws the saved packages list, or shows the empty hint if there are none. */
+/** Redraws the saved packages for the current appliance, or shows the empty hint if there are none. */
 function renderList(): void {
-  const mw = readWatts(myWattsInput);
-  const packages = store.listPackages();
-  emptyHint.hidden = packages.length > 0;
-  savedList.replaceChildren(...packages.map((p) => renderItem(p, mw.ok ? mw.value : null)));
+  const items = isAirFryer() ? store.listAirFryerPackages().map(airFryerItem) : microwaveItems();
+  emptyHint.hidden = items.length > 0;
+  savedList.replaceChildren(...items);
 }
 
-/** Builds one list entry for a saved package. `myWatts` is null when your wattage is unknown. */
-function renderItem(pkg: SavedPackage, myWatts: number | null): HTMLLIElement {
+/** List entries for saved microwave packages, timed for your wattage if it is known. */
+function microwaveItems(): HTMLLIElement[] {
+  const mw = readWatts(myWattsInput);
+  return store.listPackages().map((pkg) => {
+    // The time for *your* microwave, recomputed every render so it follows changes to your wattage.
+    const time = mw.ok
+      ? [srOnly("Cook for "), formatDuration(adjustSeconds(pkg.seconds, pkg.watts, mw.value))]
+      : [srOnly("Enter your microwave's wattage to see the time. "), "--:--"];
+    return renderItem(pkg.name, `${formatDuration(pkg.seconds)} at ${pkg.watts} W on the package`, time, {
+      edit: () => startMicrowaveEdit(pkg),
+      remove: () => deletePackage(pkg.id, pkg.name, () => store.deletePackage(pkg.id)),
+    });
+  });
+}
+
+/** A list entry for a saved air fryer package, shown in the current temperature unit. */
+function airFryerItem(pkg: AirFryerPackage): HTMLLIElement {
+  const u = unit();
+  const temp = document.createElement("span");
+  temp.className = "saved-temp";
+  temp.textContent = formatTemperature(airFryerCelsius(pkg.ovenCelsius), u, 5);
+  return renderItem(
+    pkg.name,
+    `Oven: ${formatTemperature(pkg.ovenCelsius, u)} for ${formatDuration(pkg.seconds)}`,
+    [srOnly("Air fry for "), formatDuration(airFryerSeconds(pkg.seconds)), srOnly(" at "), temp],
+    {
+      edit: () => startAirFryerEdit(pkg),
+      remove: () => deletePackage(pkg.id, pkg.name, () => store.deleteAirFryerPackage(pkg.id)),
+    },
+  );
+}
+
+/** Builds one list entry. `time` is the content of the amber time display on the right. */
+function renderItem(
+  title: string,
+  metaText: string,
+  time: readonly (string | Node)[],
+  actions: { edit: () => void; remove: () => void },
+): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "saved-item";
 
   const name = document.createElement("p");
   name.className = "saved-name";
-  name.textContent = pkg.name;
+  name.textContent = title;
 
   const meta = document.createElement("p");
   meta.className = "saved-meta";
-  meta.textContent = `${formatDuration(pkg.seconds)} at ${pkg.watts} W on the package`;
+  meta.textContent = metaText;
 
-  // The time for *your* microwave, recomputed every render so it follows changes to your wattage.
-  const time = document.createElement("p");
-  time.className = "saved-time";
-  const spoken = document.createElement("span");
-  spoken.className = "sr-only";
-  if (myWatts === null) {
-    spoken.textContent = "Enter your microwave's wattage to see the time. ";
-    time.append(spoken, "--:--");
-  } else {
-    spoken.textContent = "Cook for ";
-    time.append(spoken, formatDuration(adjustSeconds(pkg.seconds, pkg.watts, myWatts)));
-  }
+  const display = document.createElement("p");
+  display.className = "saved-time";
+  display.append(...time);
 
-  const actions = document.createElement("div");
-  actions.className = "saved-actions";
-  actions.append(
-    textButton("Edit", "link", `Edit ${pkg.name}`, () => startEdit(pkg)),
-    textButton("Delete", "link danger", `Delete ${pkg.name}`, () => deletePackage(pkg)),
+  const buttons = document.createElement("div");
+  buttons.className = "saved-actions";
+  buttons.append(
+    textButton("Edit", "link", `Edit ${title}`, actions.edit),
+    textButton("Delete", "link danger", `Delete ${title}`, actions.remove),
   );
 
-  li.append(name, time, meta, actions);
+  li.append(name, display, meta, buttons);
   return li;
+}
+
+/** A span that only screen readers announce. */
+function srOnly(text: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = "sr-only";
+  span.textContent = text;
+  return span;
 }
 
 /** Creates a button with a visible label, an accessible name, and a click handler. */
@@ -238,7 +394,7 @@ function renderStorageWarning(): void {
   storageWarning.hidden = store.persistent;
 }
 
-// ---------- Theme ----------
+// ---------- Theme, appliance and unit ----------
 
 /** Mirrors the theme-color tags in index.html. */
 const THEME_COLORS = { light: "#fbf6ee", dark: "#17130f" } as const;
@@ -263,33 +419,108 @@ function applyTheme(theme: ThemePreference): void {
   }
 }
 
+/**
+ * Switches the page to the current appliance: shows its parts of the page and updates the
+ * title. The package form and saved list are refreshed by the caller.
+ */
+function applyAppliance(): void {
+  const appliance = store.getAppliance();
+  document.documentElement.dataset["appliance"] = appliance;
+  document.title = APPLIANCES[appliance].title;
+  applianceSelect.value = appliance;
+  nameInput.placeholder = APPLIANCES[appliance].namePlaceholder;
+  fitApplianceSelect();
+}
+
+/** Shows the current temperature unit on the toggle, the oven temperature field and its presets. */
+function applyUnit(): void {
+  const u = unit();
+  for (const button of unitButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset["unit"] === u));
+  }
+  pkgTempUnit.textContent = `°${u}`;
+  pkgTempInput.min = String(OVEN_RANGE[u].min);
+  pkgTempInput.max = String(OVEN_RANGE[u].max);
+  pkgTempInput.placeholder = u === "C" ? "e.g. 200" : "e.g. 400";
+  renderChips(tempChips, pkgTempInput, PRESET_OVEN_TEMPS[u], UNIT_NAMES[u]);
+}
+
+/**
+ * Shrinks the title menu to the selected name so the arrow sits next to the word, and
+ * reserves room for the longest name so the header layout doesn't change when switching.
+ */
+function fitApplianceSelect(): void {
+  const style = getComputedStyle(applianceSelect);
+  const pad = Number.parseFloat(style.paddingRight) || 0;
+  const probe = document.createElement("span");
+  probe.style.font = style.font;
+  probe.style.letterSpacing = style.letterSpacing;
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  probe.style.whiteSpace = "nowrap";
+  document.body.append(probe);
+
+  /** Width the select needs to show `text` plus the arrow. */
+  const widthFor = (text: string): number => {
+    probe.textContent = text;
+    return Math.ceil(probe.getBoundingClientRect().width + pad);
+  };
+
+  const selected = applianceSelect.selectedOptions[0];
+  if (selected !== undefined) applianceSelect.style.width = `${widthFor(selected.text)}px`;
+  applianceTitle.style.minWidth = `${Math.max(...Array.from(applianceSelect.options, (o) => widthFor(o.text)))}px`;
+  probe.remove();
+}
+
 // ---------- Actions ----------
 
 /** Saves the form as a new package, or as an update if one is being edited. Does nothing if the form is invalid. */
 function savePackage(): void {
-  const pw = readWatts(pkgWattsInput);
-  const duration = readDuration();
   const name = nameInput.value.trim();
-  if (name === "" || !pw.ok || !duration.ok) return;
+  const duration = readDuration();
+  if (name === "" || !duration.ok) return;
+
+  const id = editingId ?? undefined;
+  let savedName: string;
+  if (isAirFryer()) {
+    const temp = readOvenTemp();
+    if (!temp.ok) return;
+    const ovenCelsius = toCelsius(temp.value, unit());
+    savedName = store.saveAirFryerPackage({ id, name, ovenCelsius, seconds: duration.value }).name;
+  } else {
+    const pw = readWatts(pkgWattsInput);
+    if (!pw.ok) return;
+    savedName = store.savePackage({ id, name, watts: pw.value, seconds: duration.value }).name;
+  }
 
   const wasEditing = editingId !== null;
-  const saved = store.savePackage({ id: editingId ?? undefined, name, watts: pw.value, seconds: duration.value });
   resetForm();
   renderList();
   renderStorageWarning();
-  setStatus(`${wasEditing ? "Updated" : "Saved"} “${saved.name}”.`);
+  setStatus(`${wasEditing ? "Updated" : "Saved"} “${savedName}”.`);
 
   // Ask the browser not to evict our data when it is short on space. Best effort.
   navigator.storage?.persist?.().catch(() => undefined);
 }
 
-/** Fills the form with a saved package so it can be changed, then scrolls to the form. */
-function startEdit(pkg: SavedPackage): void {
-  editingId = pkg.id;
-  nameInput.value = pkg.name;
+/** Fills the form with a saved microwave package so it can be changed. */
+function startMicrowaveEdit(pkg: SavedPackage): void {
   pkgWattsInput.value = String(pkg.watts);
-  minInput.value = String(Math.floor(pkg.seconds / 60));
-  secInput.value = String(pkg.seconds % 60);
+  startEdit(pkg.id, pkg.name, pkg.seconds);
+}
+
+/** Fills the form with a saved air fryer package, in the current unit, so it can be changed. */
+function startAirFryerEdit(pkg: AirFryerPackage): void {
+  pkgTempInput.value = String(Math.round(fromCelsius(pkg.ovenCelsius, unit())));
+  startEdit(pkg.id, pkg.name, pkg.seconds);
+}
+
+/** Fills in the fields every package has, switches the form to editing, then scrolls to it. */
+function startEdit(id: string, name: string, seconds: number): void {
+  editingId = id;
+  nameInput.value = name;
+  minInput.value = String(Math.floor(seconds / 60));
+  secInput.value = String(seconds % 60);
   saveButton.textContent = "Update package";
   cancelButton.hidden = false;
   renderResult();
@@ -298,29 +529,41 @@ function startEdit(pkg: SavedPackage): void {
   form.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
 }
 
-/** Deletes a package after the user confirms. Clears the form if it was being edited. */
-function deletePackage(pkg: SavedPackage): void {
-  if (!window.confirm(`Delete “${pkg.name}”?`)) return;
-  store.deletePackage(pkg.id);
-  if (editingId === pkg.id) resetForm();
+/** Deletes a package with `remove` after the user confirms. Clears the form if it was being edited. */
+function deletePackage(id: string, name: string, remove: () => void): void {
+  if (!window.confirm(`Delete “${name}”?`)) return;
+  remove();
+  if (editingId === id) resetForm();
   renderList();
   renderStorageWarning();
-  setStatus(`Deleted “${pkg.name}”.`);
+  setStatus(`Deleted “${name}”.`);
 }
 
 /** Clears the package form and returns it to "create new" mode. */
 function resetForm(): void {
   editingId = null;
-  nameInput.value = "";
-  pkgWattsInput.value = "";
-  minInput.value = "";
-  secInput.value = "";
+  for (const input of [nameInput, pkgWattsInput, pkgTempInput, minInput, secInput]) input.value = "";
   saveButton.textContent = "Save package";
   cancelButton.hidden = true;
   renderResult();
 }
 
 // ---------- Wiring ----------
+
+applianceSelect.addEventListener("change", () => {
+  const next = applianceSelect.value;
+  if (!isAppliance(next)) {
+    applianceSelect.value = store.getAppliance();
+    return;
+  }
+  const wasEditing = editingId !== null;
+  store.setAppliance(next);
+  applyAppliance();
+  resetForm();
+  renderList();
+  renderStorageWarning();
+  setStatus(`${wasEditing ? "Edit cancelled. " : ""}Switched to ${APPLIANCES[next].title}.`);
+});
 
 myWattsInput.addEventListener("input", () => {
   const mw = readWatts(myWattsInput);
@@ -332,7 +575,7 @@ myWattsInput.addEventListener("input", () => {
   renderList(); // saved packages show the time for the current wattage
 });
 
-for (const input of [nameInput, pkgWattsInput, minInput, secInput]) {
+for (const input of [nameInput, pkgWattsInput, pkgTempInput, minInput, secInput]) {
   input.addEventListener("input", renderResult);
 }
 
@@ -342,6 +585,25 @@ for (const button of themeButtons) {
     if (theme !== "auto" && theme !== "light" && theme !== "dark") return;
     store.setTheme(theme);
     applyTheme(theme);
+    renderStorageWarning();
+  });
+}
+
+for (const button of unitButtons) {
+  button.addEventListener("click", () => {
+    const next = button.dataset["unit"];
+    if (!isTemperatureUnit(next)) return;
+    // Convert a temperature already typed in, so it keeps its meaning. That also lets you
+    // enter a package in the other unit: switch, type it, and switch back.
+    const before = unit();
+    const typed = readOvenTemp();
+    store.setTemperatureUnit(next);
+    if (typed.ok && next !== before) {
+      pkgTempInput.value = String(Math.round(fromCelsius(toCelsius(typed.value, before), next)));
+    }
+    applyUnit();
+    renderResult();
+    renderList(); // saved packages are shown in the chosen unit
     renderStorageWarning();
   });
 }
@@ -356,13 +618,15 @@ cancelButton.addEventListener("click", () => {
   setStatus("Edit cancelled.");
 });
 
-renderChips(myChips, myWattsInput);
-renderChips(pkgChips, pkgWattsInput);
+renderChips(myChips, myWattsInput, PRESET_WATTS, "watts");
+renderChips(pkgChips, pkgWattsInput, PRESET_WATTS, "watts");
 
 const savedWatts = store.getMicrowaveWatts();
 if (savedWatts !== null) myWattsInput.value = String(savedWatts);
 
 applyTheme(store.getTheme());
+applyAppliance();
+applyUnit();
 renderResult();
 renderList();
 renderStorageWarning();

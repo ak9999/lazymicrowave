@@ -184,6 +184,105 @@ describe("unavailable storage", () => {
   });
 });
 
+describe("appliance", () => {
+  it("defaults to the microwave", () => {
+    assert.equal(createStore(memoryStorage()).getAppliance(), "microwave");
+  });
+
+  it("persists the choice", () => {
+    const storage = memoryStorage();
+    createStore(storage).setAppliance("airfryer");
+    assert.equal(createStore(storage).getAppliance(), "airfryer");
+  });
+
+  it("ignores an invalid stored value and rejects an invalid new one", () => {
+    const storage = memoryStorage();
+    storage.setItem(STORAGE_KEYS.appliance, JSON.stringify("toaster"));
+    const store = createStore(storage);
+    assert.equal(store.getAppliance(), "microwave");
+    assert.throws(() => store.setAppliance("toaster" as never), RangeError);
+  });
+});
+
+describe("air fryer packages", () => {
+  it("saves, lists and reloads them, separately from microwave packages", () => {
+    const storage = memoryStorage();
+    const store = createStore(storage, () => 1000, sequentialIds());
+    store.savePackage({ name: "Soup", watts: 1100, seconds: 120 });
+    const fries = store.saveAirFryerPackage({ name: "Fries", ovenCelsius: 220, seconds: 1200 });
+
+    assert.deepEqual(fries, { id: "id-2", name: "Fries", ovenCelsius: 220, seconds: 1200, updatedAt: 1000 });
+    const reloaded = createStore(storage);
+    assert.deepEqual(reloaded.listAirFryerPackages(), [fries]);
+    assert.deepEqual(
+      reloaded.listPackages().map((p) => p.name),
+      ["Soup"],
+    );
+  });
+
+  it("keeps a °F temperature exactly, so it converts back without drift", () => {
+    const storage = memoryStorage();
+    const ovenCelsius = ((400 - 32) * 5) / 9;
+    createStore(storage).saveAirFryerPackage({ name: "Wings", ovenCelsius, seconds: 1500 });
+    assert.equal(createStore(storage).listAirFryerPackages()[0]?.ovenCelsius, ovenCelsius);
+  });
+
+  it("updates, sorts and deletes like microwave packages", () => {
+    let clock = 1;
+    const store = createStore(memoryStorage(), () => clock, sequentialIds());
+    const nuggets = store.saveAirFryerPackage({ name: "nuggets", ovenCelsius: 200, seconds: 900 });
+    store.saveAirFryerPackage({ name: "Fries", ovenCelsius: 220, seconds: 1200 });
+    clock = 2;
+    const updated = store.saveAirFryerPackage({ id: nuggets.id, name: "Nuggets", ovenCelsius: 190, seconds: 960 });
+
+    assert.equal(updated.id, nuggets.id);
+    assert.deepEqual(
+      store.listAirFryerPackages().map((p) => [p.name, p.ovenCelsius]),
+      [
+        ["Fries", 220],
+        ["Nuggets", 190],
+      ],
+    );
+    assert.equal(store.deleteAirFryerPackage(nuggets.id), true);
+    assert.equal(store.deleteAirFryerPackage(nuggets.id), false);
+    assert.equal(store.listAirFryerPackages().length, 1);
+  });
+
+  it("rejects invalid input and drops malformed stored entries", () => {
+    const store = createStore(memoryStorage());
+    assert.throws(() => store.saveAirFryerPackage({ name: " ", ovenCelsius: 200, seconds: 60 }), RangeError);
+    assert.throws(() => store.saveAirFryerPackage({ name: "Hot", ovenCelsius: 400, seconds: 60 }), RangeError);
+    assert.throws(() => store.saveAirFryerPackage({ name: "Fries", ovenCelsius: 200, seconds: 0 }), RangeError);
+
+    const entries = [
+      { id: "a", name: "Good", ovenCelsius: 200, seconds: 600, updatedAt: 1 },
+      { id: "b", name: "Microwave-shaped", watts: 1000, seconds: 60, updatedAt: 1 },
+      { id: "c", name: "Too hot", ovenCelsius: 900, seconds: 60, updatedAt: 1 },
+    ];
+    const storage = memoryStorage({ [STORAGE_KEYS.airfryerPackages]: JSON.stringify(entries) });
+    assert.deepEqual(
+      createStore(storage).listAirFryerPackages().map((p) => p.id),
+      ["a"],
+    );
+  });
+});
+
+describe("temperature unit", () => {
+  it("is unset until chosen, then persists", () => {
+    const storage = memoryStorage();
+    assert.equal(createStore(storage).getTemperatureUnit(), null);
+    createStore(storage).setTemperatureUnit("F");
+    assert.equal(createStore(storage).getTemperatureUnit(), "F");
+  });
+
+  it("ignores an invalid stored value and rejects an invalid new one", () => {
+    const storage = memoryStorage({ [STORAGE_KEYS.temperatureUnit]: JSON.stringify("K") });
+    const store = createStore(storage);
+    assert.equal(store.getTemperatureUnit(), null);
+    assert.throws(() => store.setTemperatureUnit("K" as never), RangeError);
+  });
+});
+
 describe("theme preference", () => {
   it("defaults to auto", () => {
     assert.equal(createStore(memoryStorage()).getTheme(), "auto");

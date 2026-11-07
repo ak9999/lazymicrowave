@@ -4,6 +4,13 @@ import { describe, it } from "node:test";
 import {
   MAX_SECONDS,
   adjustSeconds,
+  airFryerCelsius,
+  airFryerSeconds,
+  formatTemperature,
+  fromCelsius,
+  isValidOvenCelsius,
+  isValidOvenTemp,
+  toCelsius,
   formatDuration,
   isValidSeconds,
   isValidWatts,
@@ -113,5 +120,79 @@ describe("validators", () => {
     assert.equal(isValidSeconds(0), false);
     assert.equal(isValidSeconds(MAX_SECONDS + 1), false);
     assert.equal(isValidSeconds(Number.NaN), false);
+  });
+});
+
+describe("temperature conversion", () => {
+  it("converts between °C and °F", () => {
+    assert.equal(toCelsius(212, "F"), 100);
+    assert.equal(toCelsius(200, "C"), 200);
+    assert.equal(fromCelsius(100, "F"), 212);
+    assert.equal(fromCelsius(200, "C"), 200);
+  });
+
+  it("round-trips a °F value through °C", () => {
+    for (const f of [325, 350, 375, 400, 425]) {
+      assert.equal(Math.round(fromCelsius(toCelsius(f, "F"), "F")), f);
+    }
+  });
+
+  it("formats in either unit, rounded to the step", () => {
+    assert.equal(formatTemperature(toCelsius(400, "F"), "F"), "400°F");
+    assert.equal(formatTemperature(toCelsius(400, "F"), "C"), "204°C");
+    assert.equal(formatTemperature(186.1, "C", 5), "185°C");
+  });
+});
+
+describe("oven temperature validation", () => {
+  it("accepts whole degrees within each unit's range", () => {
+    assert.equal(isValidOvenTemp(200, "C"), true);
+    assert.equal(isValidOvenTemp(400, "F"), true);
+    assert.equal(isValidOvenTemp(400, "C"), false);
+    assert.equal(isValidOvenTemp(150, "F"), false);
+    assert.equal(isValidOvenTemp(200.5, "C"), false);
+    assert.equal(isValidOvenTemp("200", "C"), false);
+  });
+
+  it("accepts the °F range when converted to °C", () => {
+    assert.equal(isValidOvenCelsius(toCelsius(200, "F")), true);
+    assert.equal(isValidOvenCelsius(toCelsius(500, "F")), true);
+    assert.equal(isValidOvenCelsius(300), false);
+    assert.equal(isValidOvenCelsius(Number.NaN), false);
+  });
+});
+
+describe("airFryerCelsius", () => {
+  it("is 25 °F cooler than the oven", () => {
+    assert.equal(formatTemperature(airFryerCelsius(toCelsius(400, "F")), "F", 5), "375°F");
+    assert.equal(formatTemperature(airFryerCelsius(toCelsius(350, "F")), "F", 5), "325°F");
+  });
+
+  it("gives the same answer whichever unit it is shown in", () => {
+    // 200 °C -> 186.1 °C, shown as 185 °C or 365 °F (186.1 °C is 367 °F).
+    assert.equal(formatTemperature(airFryerCelsius(200), "C", 5), "185°C");
+    assert.equal(formatTemperature(airFryerCelsius(200), "F", 5), "365°F");
+  });
+
+  it("rejects temperatures outside the oven range", () => {
+    assert.throws(() => airFryerCelsius(500), RangeError);
+  });
+});
+
+describe("airFryerSeconds", () => {
+  it("is 20% shorter than the oven, to the nearest 30 seconds", () => {
+    assert.equal(airFryerSeconds(15 * 60), 12 * 60);
+    assert.equal(airFryerSeconds(13 * 60), 10 * 60 + 30); // 10:24 -> 10:30
+    assert.equal(airFryerSeconds(25 * 60), 20 * 60);
+  });
+
+  it("rounds to the second under a minute, and never reaches zero", () => {
+    assert.equal(airFryerSeconds(45), 36);
+    assert.equal(airFryerSeconds(1), 1);
+  });
+
+  it("rejects invalid times", () => {
+    assert.throws(() => airFryerSeconds(0), RangeError);
+    assert.throws(() => airFryerSeconds(1.5), RangeError);
   });
 });

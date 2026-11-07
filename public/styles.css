@@ -70,6 +70,13 @@ html {
   display: none !important;
 }
 
+/* Parts of the page that only apply to one appliance. The mode is set on <html> by
+   theme.js before first paint, and by main.ts when the title menu changes. */
+:root:not([data-appliance="airfryer"]) [data-only="airfryer"],
+:root[data-appliance="airfryer"] [data-only="microwave"] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -98,11 +105,52 @@ body {
 
 /* ---------- Header ---------- */
 
-h1 {
+/* The title is a menu for switching appliance. main.ts sizes the select to the chosen name
+   and gives the h1 a min-width for the longest name, so the header stays put when switching. */
+h1.appliance {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
   margin: 0.5rem 0 0;
   font-size: 1.75rem;
+  font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.01em;
+}
+
+h1.appliance select {
+  appearance: none;
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 1.6rem 0 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Native dropdown lists don't always follow the page theme. */
+h1.appliance option {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+/* The arrow follows the select and is pulled back into its right padding,
+   so it stays next to the name even when the h1 is wider. */
+h1.appliance::after {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-left: -0.7rem;
+  border-right: 2.5px solid currentColor;
+  border-bottom: 2.5px solid currentColor;
+  transform: translateY(-25%) rotate(45deg);
+  pointer-events: none;
 }
 
 .title-row {
@@ -113,15 +161,19 @@ h1 {
   gap: 0.5rem 1rem;
 }
 
-.theme-toggle {
+/* Segmented pill used for the theme and the temperature unit. */
+.toggle {
   display: inline-flex;
-  margin-top: 0.5rem;
   border: 1.5px solid var(--border);
   border-radius: 999px;
   overflow: hidden;
 }
 
-.theme-toggle button {
+.theme-toggle {
+  margin-top: 0.5rem;
+}
+
+.toggle button {
   min-height: 2.75rem;
   min-width: 3.4rem;
   padding: 0 0.7rem;
@@ -131,7 +183,7 @@ h1 {
   border: 0;
 }
 
-.theme-toggle button[aria-pressed="true"] {
+.toggle button[aria-pressed="true"] {
   color: var(--accent-ink);
   background: var(--accent);
 }
@@ -164,7 +216,8 @@ h2 {
 }
 
 label,
-legend {
+legend,
+.label {
   display: block;
   margin: 0.9rem 0 0.35rem;
   padding: 0;
@@ -172,7 +225,8 @@ legend {
   font-weight: 600;
 }
 
-h2 + label {
+h2 + label,
+h2 + .label {
   margin-top: 0;
 }
 
@@ -299,7 +353,14 @@ input::placeholder {
   text-shadow: 0 0 22px rgba(255, 176, 0, 0.4);
 }
 
-.display[data-state="idle"] .display-time {
+.display-temp {
+  margin: 0.35rem 0 0;
+  font: 700 1.75rem / 1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 16px rgba(255, 176, 0, 0.35);
+}
+
+.display[data-state="idle"] :is(.display-time, .display-temp) {
   color: var(--display-dim);
   text-shadow: none;
 }
@@ -393,9 +454,17 @@ button {
   padding: 0.45rem 0.7rem;
   font: 700 1.75rem / 1 var(--mono);
   font-variant-numeric: tabular-nums;
+  text-align: center;
   color: var(--display-ink);
   background: var(--display-bg);
   border-radius: 10px;
+}
+
+/* Air fryer temperature, under the time in a saved package's display. */
+.saved-temp {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.9375rem;
 }
 
 .saved-actions {

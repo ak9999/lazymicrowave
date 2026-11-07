@@ -1,17 +1,26 @@
 # lazymicrowave
 
-Converts a package's microwave time to your microwave's wattage:
+Converts a package's cook time for your microwave or air fryer. Pick the appliance from the menu in the title (lazymicrowave or lazyairfryer); each keeps its own saved packages.
+
+**Microwave:** enter your microwave's wattage once (it's remembered), then a package's wattage and time:
 
     your time = package time × (package watts ÷ your watts)
 
-Enter your microwave's wattage once (it's remembered), then enter a package's wattage and time to see how long to cook. Save packages to come back to them later. Choose Auto, Light or Dark with the toggle at the top (Auto follows your system). Everything is stored in the browser's `localStorage`.
+**Air fryer:** an air fryer is a small fan oven. Its thermostat holds the temperature you set, so its wattage doesn't change the cook time and isn't asked for. Instead, enter the package's *oven* instructions and get the usual rule of thumb for air frying them:
+
+    air fryer temperature = oven temperature − 25 °F (about 14 °C), rounded to 5°
+    air fryer time        = oven time × 0.8, rounded to 30 seconds
+
+Temperatures can be shown in °C or °F. Until you pick one, the app chooses from the device's time zone (°F in the US and the few other places that use it), falling back to the browser language.
+
+Save packages to come back to them later. Choose Auto, Light or Dark with the toggle at the top (Auto follows your system). Everything is stored in the browser's `localStorage`.
 
 This is a Progressive Web App (PWA). It works in any modern browser.
 
 ## Things to know
 
 - Data lives in the browser you use the app in. There is no sync between devices.
-- Times are estimates. Stir if you can and make sure food is steaming hot all the way through.
+- Times are estimates. Stir (or shake the basket) if you can and make sure food is cooked all the way through.
 
 ## Develop
 
@@ -29,8 +38,9 @@ Built and tested with TypeScript 7.0.2 and Node 22.22. There is no bundler: `tsc
 
 ## Layout
 
-    src/calc.ts        the conversion maths (pure functions, unit tested)
-    src/storage.ts     localStorage-backed store for your wattage, saved packages and theme
+    src/calc.ts        the conversion maths for both appliances (pure functions, unit tested)
+    src/locale.ts      picks °C or °F from the device's time zone or language
+    src/storage.ts     localStorage-backed store for the appliance, wattage, saved packages, theme and unit
     src/main.ts        the UI: reads the form, renders the result and the saved list
     src/sw.ts          service worker (offline support), compiled separately
     public/            index.html, styles.css, theme.js, manifest, icons
@@ -38,7 +48,7 @@ Built and tested with TypeScript 7.0.2 and Node 22.22. There is no bundler: `tsc
     Containerfile      two-stage image: build with Node, serve dist/ with nginx
     Justfile           build, clean, lint, test, run, image, serve
     scripts/build.mjs  build + generates dist/precache-manifest.js
-    test/              unit tests for calc and storage
+    test/              unit tests for calc, locale and storage
     .github/           GitHub Pages deploy workflow and Dependabot config
     LICENSE            MIT
 

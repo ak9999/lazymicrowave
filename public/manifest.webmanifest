@@ -1,7 +1,7 @@
 {
   "name": "lazymicrowave",
   "short_name": "lazymicrowave",
-  "description": "Convert a package's microwave time to your microwave's wattage.",
+  "description": "Convert a package's cook time to your microwave's wattage, or its oven instructions to your air fryer.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

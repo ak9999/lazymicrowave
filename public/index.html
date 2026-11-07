@@ -8,7 +8,7 @@
       content="default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
     />
     <title>lazymicrowave</title>
-    <meta name="description" content="Convert a package's microwave time to your microwave's wattage." />
+    <meta name="description" content="Convert a package's cook time to your microwave's wattage, or its oven instructions to your air fryer." />
 
     <meta name="theme-color" content="#fbf6ee" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#17130f" media="(prefers-color-scheme: dark)" />
@@ -28,14 +28,23 @@
     <main class="app">
       <header>
         <div class="title-row">
-          <h1>lazymicrowave</h1>
-          <div id="theme-toggle" class="theme-toggle" role="group" aria-label="Colour theme">
+          <h1 id="appliance-title" class="appliance">
+            <label class="sr-only" for="appliance">Appliance</label>
+            <select id="appliance">
+              <option value="microwave">lazymicrowave</option>
+              <option value="airfryer">lazyairfryer</option>
+            </select>
+          </h1>
+          <div id="theme-toggle" class="toggle theme-toggle" role="group" aria-label="Colour theme">
             <button type="button" data-theme="auto" aria-pressed="true">Auto</button>
             <button type="button" data-theme="light" aria-pressed="false">Light</button>
             <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
           </div>
         </div>
-        <p class="subtitle">Convert a package's cook time to your microwave.</p>
+        <p class="subtitle">
+          <span data-only="microwave">Convert a package's cook time to your microwave.</span>
+          <span data-only="airfryer">Convert a package's oven instructions to your air fryer.</span>
+        </p>
       </header>
 
       <p id="storage-warning" class="warning" role="alert" hidden>
@@ -43,7 +52,7 @@
         you close the page.
       </p>
 
-      <section class="card" aria-labelledby="mw-title">
+      <section class="card" aria-labelledby="mw-title" data-only="microwave">
         <h2 id="mw-title">Your microwave</h2>
         <label for="my-watts">Wattage</label>
         <div class="field">
@@ -54,6 +63,19 @@
         <p class="hint">Look on the label inside the door or on the back. Compact ovens are often 700&ndash;900&nbsp;W, full-size 1000&ndash;1200&nbsp;W.</p>
       </section>
 
+      <section class="card" aria-labelledby="af-title" data-only="airfryer">
+        <h2 id="af-title">Your air fryer</h2>
+        <p id="unit-label" class="label">Temperature unit</p>
+        <div id="unit-toggle" class="toggle" role="group" aria-labelledby="unit-label">
+          <button type="button" data-unit="C" aria-pressed="true" aria-label="Celsius">°C</button>
+          <button type="button" data-unit="F" aria-pressed="false" aria-label="Fahrenheit">°F</button>
+        </div>
+        <p class="hint">
+          Unlike a microwave, an air fryer's wattage doesn't change the cook time: like an oven, it holds the temperature
+          you set. Preheat for about 3&nbsp;minutes if your manual says to, and don't overfill the basket.
+        </p>
+      </section>
+
       <form id="pkg-form" novalidate>
         <section class="card" aria-labelledby="pkg-title">
           <h2 id="pkg-title">The package</h2>
@@ -61,15 +83,29 @@
           <label for="pkg-name">Name</label>
           <input id="pkg-name" type="text" maxlength="60" placeholder="e.g. Mac &amp; cheese cup" autocomplete="off" enterkeyhint="done" />
 
-          <label for="pkg-watts">Wattage the package assumes</label>
-          <div class="field">
-            <input id="pkg-watts" type="number" inputmode="numeric" min="100" max="3000" step="1" placeholder="e.g. 1100" autocomplete="off" />
-            <span class="unit" aria-hidden="true">W</span>
+          <div data-only="microwave">
+            <label for="pkg-watts">Wattage the package assumes</label>
+            <div class="field">
+              <input id="pkg-watts" type="number" inputmode="numeric" min="100" max="3000" step="1" placeholder="e.g. 1100" autocomplete="off" />
+              <span class="unit" aria-hidden="true">W</span>
+            </div>
+            <div id="pkg-chips" class="chips" role="group" aria-label="Common wattages"></div>
           </div>
-          <div id="pkg-chips" class="chips" role="group" aria-label="Common wattages"></div>
+
+          <div data-only="airfryer">
+            <label for="pkg-temp">Oven temperature on the package</label>
+            <div class="field">
+              <input id="pkg-temp" type="number" inputmode="numeric" step="1" autocomplete="off" />
+              <span id="pkg-temp-unit" class="unit" aria-hidden="true">°C</span>
+            </div>
+            <div id="temp-chips" class="chips" role="group" aria-label="Common oven temperatures"></div>
+          </div>
 
           <fieldset>
-            <legend>Time on the package</legend>
+            <legend>
+              <span data-only="microwave">Time on the package</span>
+              <span data-only="airfryer">Oven time on the package</span>
+            </legend>
             <div class="duration">
               <div class="field">
                 <input id="pkg-min" type="number" inputmode="numeric" min="0" max="99" step="1" placeholder="0" aria-label="Minutes" autocomplete="off" />
@@ -84,8 +120,12 @@
         </section>
 
         <section id="result" class="display" data-state="idle" aria-live="polite" aria-atomic="true">
-          <p class="display-label">Cook for</p>
+          <p class="display-label">
+            <span data-only="microwave">Cook for</span>
+            <span data-only="airfryer">Air fry for</span>
+          </p>
           <p id="result-time" class="display-time">--:--</p>
+          <p id="result-temp" class="display-temp" data-only="airfryer">at --°C</p>
           <p id="result-detail" class="display-detail"></p>
         </section>
 
@@ -102,7 +142,13 @@
         <ul id="saved-list" class="saved-list"></ul>
       </section>
 
-      <footer class="foot">Times are estimates. Stir if you can, and make sure food is steaming hot all the way through.</footer>
+      <footer class="foot">
+        <span data-only="microwave">Times are estimates. Stir if you can, and make sure food is steaming hot all the way through.</span>
+        <span data-only="airfryer">
+          Times are a rule of thumb (about 14&nbsp;°C / 25&nbsp;°F cooler and 20% shorter than the oven). Shake the basket
+          halfway, start checking a few minutes early, and make sure food is cooked through.
+        </span>
+      </footer>
     </main>
 
     <noscript><p class="warning">This app needs JavaScript.</p></noscript>
