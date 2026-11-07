@@ -633,10 +633,48 @@ renderStorageWarning();
 
 // ---------- Offline support ----------
 
+// A new version reaches the app like this: the page loads from the service worker's cache,
+// the browser checks sw.js for changes, and a changed one downloads the new files, then
+// takes over (sw.ts calls skipWaiting and clients.claim). The page that is already open
+// is still the old version, so we reload it then. Without that, the update would only
+// show on the next launch, and an iOS home-screen app is often resumed rather than relaunched.
+
+/** True when the package form is empty and not editing, so reloading loses nothing. */
+function formIsUntouched(): boolean {
+  return editingId === null && [nameInput, pkgWattsInput, pkgTempInput, minInput, secInput].every(isBlank);
+}
+
 if ("serviceWorker" in navigator) {
+  // The first worker taking over (on the first visit) is not an update; any later one is.
+  // Tracked across the page's lifetime, since a page opened on the first visit can stay open
+  // through later deploys.
+  let controlled = navigator.serviceWorker.controller !== null;
+  let reloading = false;
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const wasControlled = controlled;
+    controlled = true;
+    if (!wasControlled || reloading) return;
+    if (formIsUntouched()) {
+      reloading = true;
+      window.location.reload();
+    } else {
+      setStatus("A new version is ready. It will load next time you open the app.");
+    }
+  });
+
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch((error: unknown) => {
-      console.warn("Service worker registration failed:", error);
-    });
+    navigator.serviceWorker
+      .register("./sw.js")
+      .then((registration) => {
+        // Coming back to a resumed app doesn't load a page, so the browser wouldn't check
+        // for updates on its own. Offline, the check just fails and the current version stays.
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") registration.update().catch(() => undefined);
+        });
+      })
+      .catch((error: unknown) => {
+        console.warn("Service worker registration failed:", error);
+      });
   });
 }

@@ -5,6 +5,12 @@
 // then serve everything cache-first. Any change to the build changes the version, so
 // the browser installs a fresh worker and the old cache is deleted when it activates.
 //
+// The build rewrites the importScripts() URL below to "./precache-manifest.js?v=<version>".
+// That makes sw.js itself differ on every deploy, so the browser's update check notices
+// straight away instead of trusting an HTTP-cached copy of the manifest (GitHub Pages
+// lets browsers cache everything for 10 minutes). Keep the URL exactly as written, or
+// the build fails.
+//
 // This file must stay a classic script (no import/export): importScripts() is not
 // available in module workers.
 
@@ -25,7 +31,11 @@ sw.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE.urls))
+      // "reload" skips the HTTP cache. Otherwise a deploy soon after the last visit could
+      // cache the new index.html next to a still-fresh copy of the old main.js. If any
+      // download fails (say the connection drops), addAll fails as a whole and the old
+      // version stays in place until the next try.
+      .then((cache) => cache.addAll(PRECACHE.urls.map((url) => new Request(url, { cache: "reload" }))))
       .then(() => sw.skipWaiting()),
   );
 });

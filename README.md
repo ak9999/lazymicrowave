@@ -52,7 +52,9 @@ Built and tested with TypeScript 7.0.2 and Node 22.22. There is no bundler: `tsc
     .github/           GitHub Pages deploy workflow and Dependabot config
     LICENSE            MIT
 
-The build hashes everything in `dist/` into the service worker's cache name. Any deploy that changes a file makes browsers fetch the new version and delete the old cache, so you never need to bump a version by hand.
+The build hashes everything in `dist/` into the service worker's cache name, and writes the same hash into `sw.js`. Any deploy that changes a file makes browsers fetch the new version and delete the old cache, so you never need to bump a version by hand.
+
+Updates show up on their own: the app checks for a new version when it opens and whenever it comes back to the foreground (an iOS home-screen app is usually resumed, not relaunched). Once a new version has downloaded, the page reloads into it. If a package is half-typed it doesn't reload, and the update loads next time instead. Offline, the check fails quietly and the installed version keeps working.
 
 ## Publishing
 

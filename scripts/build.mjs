@@ -2,8 +2,9 @@
 // worker's precache manifest.
 //
 // The manifest holds a hash of everything in dist/, so a deploy that changes any file
-// also changes the service worker's cache name. That is what makes browsers pick up
-// new versions and drop old caches.
+// also changes the service worker's cache name. The hash is also written into sw.js,
+// so the browser's update check sees a changed file. That is what makes browsers pick
+// up new versions and drop old caches.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -45,16 +46,29 @@ const files = listFiles(dist)
   .filter((file) => !skip.has(file) && !file.startsWith("."))
   .sort();
 
+// The version covers sw.js too (as compiled, before the rewrite below), so a change to
+// the service worker alone still gets a fresh cache.
+const swPath = join(dist, "sw.js");
+const swSource = readFileSync(swPath, "utf8");
 const hash = createHash("sha256");
 for (const file of files) {
   hash.update(`${file}\0`);
   hash.update(readFileSync(join(dist, file)));
   hash.update("\0");
 }
+hash.update(`sw.js\0${swSource}`);
 const version = hash.digest("hex").slice(0, 12);
 
 // "./" is the page itself (index.html served at the folder URL).
 const urls = ["./", ...files.map((file) => `./${file}`)];
 writeFileSync(join(dist, "precache-manifest.js"), `self.PRECACHE = ${JSON.stringify({ version, urls }, null, 2)};\n`);
+
+// Put the version in sw.js's own bytes (see the comment at the top of src/sw.ts).
+const manifestImport = 'importScripts("./precache-manifest.js")';
+if (swSource.split(manifestImport).length !== 2) {
+  console.error(`Expected exactly one ${manifestImport} in dist/sw.js. Did src/sw.ts change?`);
+  process.exit(1);
+}
+writeFileSync(swPath, swSource.replace(manifestImport, `importScripts("./precache-manifest.js?v=${version}")`));
 
 console.log(`Built dist/ (${files.length} files, cache version ${version})`);
